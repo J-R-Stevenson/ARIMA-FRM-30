@@ -1,0 +1,256 @@
+---
+title: "An ARIMA model of the U.S. 30 year mortgage rate"
+date: "2025-10-07"
+output:
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE, warning = FALSE, message = FALSE) 
+```
+
+
+On September 17th, the Federal Reserve announced a quarter point cut in the target range of the federal funds rate or, as most news outlets reported it, a 0.25% cut in interest rates. It is well known that this interest rate has something to do with the rates available to consumers looking to obtain a 30 year fixed rate mortgage (whether for the purchase of a new house or the refinancing of an existing mortgage). The folk wisdom is that the Fed's interest rate and the 30 year rate tend to move in the same direction, and that therefore a quarter point cut by the Fed should lead to a fall in 30 year rates. 
+
+But the reality is a bit more complicated. The 30 year rate actually *increased* in the week following the Fed's announcement (from 6.26% reported on September 18th to 6.30% on September 25th and then 6.34% on October 2nd). There are of course many plausible explanations for this, including that the Fed's rate cut was widely anticipated in the weeks before its actual announcement and therefore any effect of a cut had already been priced into 30 year rates. I want to set aside such explanations and use this seeming paradox for folk wisdom as a launching point for a deeper analysis of the 30 year rate from a statistical point of view. In this post, I start with a relatively simple model that looks only at data from the 30 year rate alone in order to construct a model that can satisfactorily forecast the movement of the rate in the short term using an autoregressive integrated moving average (ARIMA) model.  
+
+We will use the weekly 30 year rate data from Freddie Mac's primary mortgage market survey (PMMS) collected since 1971. Every Thursday at 12pm E.T., Freddie Mac releases an average of 30 year rates based on data collected from the previous Thursday (starting at midnight) to midday Wednesday. The PMMS is based on the rates offered on purchase loans that meet certain criteria (including but not limited to loan-to-value ratios from 75% to 80%, a credit score of at least 740, owned-occupied one-unit houses). Restrictive though this may be, the PMMS rates are widely used and quoted. 
+
+*Note: there are a couple significant switches in Freddie Mac's data collection methods. The most important change occurred in November 2022 when the PMMS changed from a survey of lenders to collecting rate data from loans submitted to Loan Product Advisor (LPA), Freddie Mac's automated underwriting system, which lenders use when they intend to deliver a loan to Freddie Mac. LPA does not require lenders to report discount points, which would lead to a lower reported rate, so it stopped including discount points. However, the data bears out Freddie Mac's claim that the resulting difference is negligible. Less significantly, PMMS originaly reported on Fridays before switching to Thursdays in 2004 (with the last data point for 2003 actually occurring on 12/31, a Wednesday).*
+
+Let us start by plotting the 30 year rate. 
+
+
+```{r data loading}
+library(tseries)
+library(ggplot2)
+library(forecast)
+library(knitr)
+set.seed(1)
+theme_update(plot.title = element_text(hjust = 0.5)) # centers titles on all ggplots
+
+df = read.csv("MORTGAGE30US.csv")
+mtg = df[,2]
+mtg.ts = ts(mtg, frequency=52, start=c(1971,4,2))
+
+autoplot(mtg.ts) + 
+  geom_line(color="red") +
+  labs(title="30 year average fixed rate mortgage (1971- )",
+       x="year",
+       y="rate (%)")
+```  
+
+
+In order to build a model, we will start by looking at the sample autocorrelation function (ACF).The ACF is a graph of the average correlation of a rate with the rates at different points in time. The x-axis shows us the "lags," so that lag 1 is the correlation between the 30 year rate at a given point in time and the 30 year rate one week before. Lag 2 is the correlation between the rate at some point and the rate two weeks before. 
+
+
+```{r ACF}
+ggAcf(mtg.ts) +
+  labs(title = "ACF of the 30 year rate")
+```
+
+This is a problem. The ACF is very large and decays slowly. This will make forecasting difficult. Moreover, it is an indication that our time series is not "stationary." Stationarity comes in a "strict" form and a "weak" form. Here, we are interested in weak stationarity as that will suffice for model-building. A time series is weakly stationary if it has (1) a constant mean and (2) a time-invariant autocorrelation. 
+
+This kind of ACF is an indication of non-stationarity. Now here we can tell visually that we have non-stationarity, but in other cases looks can be deceiving with data. We have a statistical test, the Augmented Dickey-Fuller (ADF) test. It essentially assumes that the time series has a "unit root" and then checks the probability that we would get this data given a unit root is present. 
+
+
+
+```{r ADF}
+adf.test(mtg.ts)
+```
+
+The probability is reflected in the p-value (0.4505). If our p-value is less than 0.05, we will typically reject the null hypothesis of a unit root. Here the p-value is sufficiently large that we fail to reject the null hypothesis of a unit root. Along with our graph of the sample ACF, we have good reason to transform the data in the hopes of getting a series with which we can model (while still accurately capturing the dynamics of the original series). A typical transformation is differencing, which simply takes the change between rates from week-to-week:
+
+
+$$y_t = x_t - x_{t-1}$$
+
+We will take the first difference of the series. We will then plot the new series, its ACF, and examine the results of the ADF test on it. 
+
+
+It is often the case that, say, the lag-2 autocorrelation includes some of the influence of the lag-1 correlation. We sometimes want to capture the lag-2 influence with the lag-1 influence removed (or the lag-3 influence with the lag-2 and lag-1 influences removed and so on). This is what the sample PACF measures. Let's look at the ACF, PACF, and the ADF test of the differenced series. 
+
+```{r differencing}
+mtg.diff = diff(log(mtg.ts))
+adf.test(mtg.diff)
+
+autoplot(mtg.diff) + 
+  geom_line(color="red") +
+  labs(title="Differenced 30 year rate",
+       x="Year",
+       y="Differenced rate")
+
+ggAcf(mtg.diff) +
+  labs(title="ACF of Difference of 30 year rate")
+
+```
+
+
+In order to help determine a model, we will also look at the sample partial autocorrelation function (PACF). It is often the case that, say, the lag-2 autocorrelation includes some of the influence of the lag-1 correlation. We sometimes want to capture the lag-2 influence with the lag-1 influence removed (or the lag-3 influence with the lag-2 and lag-1 influences removed and so on). This is what the sample PACF measures. 
+
+```{r pacf mtg.diff}
+ggPacf(mtg.diff) +
+  labs(title="PACF of Difference of 30 year rate")
+```
+
+
+Now that we have the ACF and PACF of a stationary series, we can use them to indicate what sort of model we want to build. Both the ACF and PACF to trail off in a sinusoidal fashion, neither of them strictly "cutting off" at some lag. Moreover, neither of the series seems to have a seasonal pattern (for example, every *i*th lag being significant while the surrounding lags are insignificant). Our initial investigation does not conclusively point to either an AR(p) or an MA(q) model, so we will fit a variety of models and compare them using Akaike's Information Criterion (AIC).
+
+*Note: I choose AIC over BIC (Bayesian Information Critera) because we are interested here primarily in "prediction" of future rates rather than an "explanation." BIC's preference for more parsimonious models makes it better suited for the latter while AIC's relative indifference to simplicity makes better suited for the former.* 
+
+```{r AIC table}
+
+# AIC table
+aic_table <- function(data, P, Q){
+  table <- matrix(NA,(P+1),(Q+1))
+  for(p in 0:P){
+    for(q in 0:Q){
+      table[p+1,q+1] <- stats::arima(data,order=c(p,0,q))$aic
+    }
+  }
+  dimnames(table) <- list(paste("AR",0:P,sep=""),
+                          paste("MA",0:Q,sep=""))
+    table
+}
+
+mtg_aic_table <- aic_table(mtg.diff,7,7)
+kable(mtg_aic_table,digits=2)
+```
+
+
+
+
+AIC is a measure of the goodness of fit of the model to the data. It is calculated by the following equation:
+
+$$ AIC = -2 * ln(likelihood) + 2 * (p + q + 2)$$
+
+R obtains the maximum *log likelihood*, a measure of the probability of obtaining observed data given a choice of values for the parameters, through an iterative procedure. Since the addition of a parameter cannot decrease the log likelihood, AIC includes the second term to penalize additional parameters that do not significantly improve the model's ability to explain the data. If an additional parameter does *nothing* to improve the model, then the AIC will increase by 2. 
+
+The lowest AIC is -15786.19, corresponding to  an ARMA(2,6) (or ARIMA(2,1,6) for the original undifferenced series). We note that it does not occur at the edge of the table, so we can be confident that we will not find an improved AIC beyond orders of 7. We fit the model with R's arima() function. 
+
+
+```{r arma26}
+arma216mtg = stats::arima(mtg.ts, order=c(2,1,6))
+arma216mtg$coef
+```
+
+Our fitted model is (rounding to the nearest hundredth mainly for aesthetic reasons)
+
+$$y_t =  -0.153y_{t-1} + 0.012y_{t-2} + a_t + 0.365a_{t-1} + 0.231a_{t-2} + 0.168a_{t-3} + 0.125a_{t-4} + 0.085a_{t-5} + 0.108a_{t-6} $$
+
+The $a_t$ are i.i.d white noise and represent the error terms of the model. 
+
+*Note: when d > 0, the arima() function will not include a drift or trend term in the model because differencing should generally remove any trend. This may lead to poor predictions and we could work around this constraint in R in a few different ways, the easiest perhaps using the sarima() function from the astsa package. However, the drift term estimated by the sarima() function ends up being insignificant and the short-term forecasts are similar to those which we obtain here. For this reason, I proceed with the base R output.*
+
+
+We want to make sure that our model is adequate. There are several tests that we can perform to do so. They involve examining the residuals of the model. Our model assumes the normality of the residuals. A plot of the standardized residuals should thus show that they are centered around zero with a relatively constant variance of 1 across time. The ACF of the residuals should show that they are not autocorrelated. The Box-Ljung test checks for the independence of the residuals. The null hypothesis is that the first l-lag autocorrelations are zero. A plot of the p-values of the first 20 Box-Ljung tests should show at most 1 p-value less than 0.05. 
+
+
+```{r residuals}
+library(TSA)
+
+
+# Residuals plot
+autoplot(rstandard(arma216mtg)) +
+  geom_line() +
+  geom_hline(yintercept=0, color="red") +
+  labs(title="Time plot of ARIMA(2,1,6) standardized residuals", x = "Time", y= "standardized residuals")
+
+#ACF of residuals
+ggAcf(arma216mtg$residuals) +
+  labs(title="Time plot of ARMA(2,1,6) residuals")
+
+
+# Box-Ljung tests
+box.tests <- c()
+for(i in 1:20){
+  box.tests <- c(box.tests, Box.test(arma216mtg$residuals, lag=i, type="Ljung-Box")$p.value)
+    
+}
+box_df <- data.frame(x=seq(1,20), y=box.tests)
+ggplot(data=box_df, aes(x=x, y=y)) +
+  geom_point() +
+  geom_hline(yintercept=0.05, color="red") + # p = 0.05 significance line 
+  labs(title="Box-Ljung tests for first 20 lags", x="lag", y="p-values")
+
+# QQ plot
+qqnorm(arma216mtg$residuals)
+qqline(arma216mtg$residuals, col = "blue")
+ 
+```
+
+
+The QQ plot is a test of the normality of the residuals. The plot shows relatively fat tails, suggesting our forecast intervals may not be entirely accurate. Observing our differenced series we see a number of significant outliers, which supports the fat tails of the model residuals. 
+
+We can also look at the inverse roots of the characteristic polynomial of the ARIMA process. 
+
+
+```{r arma22 roots}
+ar_roots <- polyroot(c(1,-coef(arma216mtg)[c("ar1","ar2")]))
+ar_roots
+
+ma_roots <- polyroot(c(1, coef(arma216mtg)[c("ma1","ma2","ma3","ma4","ma5","ma6")])) 
+ma_roots
+
+inv_ar_roots <- 1 / ar_roots
+inv_ma_roots <- 1 / ma_roots
+
+
+roots_df <- data.frame(
+  real = c(Re(inv_ar_roots), Re(inv_ma_roots)),
+  imag = c(Im(inv_ar_roots), Im(inv_ma_roots)),
+  type = c(rep("AR", length(inv_ar_roots)), rep("MA", length(inv_ma_roots)))
+)
+
+theta <- seq(0,2*pi,length.out=500)
+circle_df <- data.frame(
+  real = cos(theta),
+  imag = sin(theta)
+)
+
+ggplot() + 
+  geom_path(data = circle_df, aes(x=real, y=imag), color="blue",linewidth=1) +
+  geom_point(data=roots_df, aes(x=real,y=imag, color=type, shape=type), size = 3) +
+  coord_fixed(xlim=c(-1.1,1.1),ylim=c(-1.1,1.1)) +
+  geom_hline(yintercept=0) +
+  geom_vline(xintercept=0)
+
+
+```
+
+The inverse roots are all within the unit circle. This means that our process is invertible (MA roots), causal, and stationary (AR roots). We have already discussed stationarity, and its importance for accurate forecasting should be evident. Invertibility is nice because it ensures the accuracy of our parameter estimation (and thus the AIC comparisons since they depend on log likelihood). Non-invertibility means that we do not have a unique set of parameters and thus overestimation might occur. Causality simply means that present values of our series depend only on past values (and not future values). 
+
+Since our model diagnostics are reassuring, let us use the model to forecast the 30 year rate over the next four weeks.
+
+
+```{r 1-step forecast}
+forecast_rates = forecast(arma216mtg, h=4)
+forecast_rates
+autoplot(forecast_rates, xlim=c(2025,2026), ylim=c(5.6,7.2))
+```
+
+The model seems to produce plausible forecasts. When I first ran this model about two weeks ago, the most recent PMMS rate was 6.26. Since then, the rate has actually increased, first to 6.30 and then to 6.34. However, we note that both of the actual rates ended up falling within the 80% prediction intervals for their respective forecasts  
+
+
+
+
+<p style="text-align:center;"> Bibliography</p>
+
+
+The first few paragraphs on the PMMS come from two research notes published by Freddie Mac. The AIC table function is from Professor Ionides' course notes on time series analysis. 
+
+Freddie Mac, "Freddie Mac's Mortgage Rate Survey Explained " (2019), https://www.freddiemac.com/research/insight/20190614-mortgage-rate-survey-explained. 
+
+Freddie Mac, "Freddie Mac’s Newly Enhanced Mortgage Rate Survey Explained." (2022), https://www.freddiemac.com/research/insight/20221103-freddie-macs-newly-enhanced-mortgage-rate-survey. 
+
+Ionides, Edward L. "DATASCI/STATS 531 (Winter 2024) ‘Modeling and Analysis of Time Series Data’" (Lecture, Ann Arbor, MI, 2024), https://ionides.github.io/531w24/. 
+
+Shumway, Robert H., and Stoffer, David S. _Time Series Analysis and Its Applications With R Examples._ Fourth Edition. Springer, 2016. 
+
+Tsay, Ruey S. _Analysis of Financial Time Series._ Second Edition. Hoboken, NJ: John Wiley & Sons, Inc., 2005.
+
+
+
+
+
+
+
